@@ -34,11 +34,15 @@ public class TournamentPayment {
     @JoinColumn(name = "club_participant_id")
     ClubTournamentParticipant clubTournamentParticipant;
 
-    // Mã giao dịch bạn gửi cho VNPAY (vnp_TxnRef)
+    // Mã giao dịch bạn gửi cho cổng thanh toán (nội dung chuyển khoản SePay / vnp_TxnRef cũ)
     String txnRef;
 
-    // Mã giao dịch VNPay trả về (vnp_TransactionNo)
+    // Mã giao dịch VNPay trả về (vnp_TransactionNo) — giữ lại để đọc dữ liệu VNPay cũ
     String vnpTransactionNo;
+
+    // ID giao dịch SePay trả về qua webhook — chống xử lý trùng
+    @Column(name = "sepay_tx_id", unique = true)
+    Long sepayTxId;
 
     Double amount;
 

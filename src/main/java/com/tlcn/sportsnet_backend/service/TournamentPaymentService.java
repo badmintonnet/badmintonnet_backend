@@ -1,56 +1,56 @@
 package com.tlcn.sportsnet_backend.service;
 
-import com.tlcn.sportsnet_backend.config.VNPayConfig;
-import com.tlcn.sportsnet_backend.dto.payment.VNPayCreateResponse;
-import com.tlcn.sportsnet_backend.dto.payment.VNPayReturnResponse;
+import com.tlcn.sportsnet_backend.config.SePayConfig;
+import com.tlcn.sportsnet_backend.dto.payment.PaymentStatusResponse;
+import com.tlcn.sportsnet_backend.dto.payment.SePayCreateResponse;
+import com.tlcn.sportsnet_backend.dto.payment.SePayWebhookRequest;
 import com.tlcn.sportsnet_backend.entity.*;
 import com.tlcn.sportsnet_backend.enums.BadmintonCategoryEnum;
 import com.tlcn.sportsnet_backend.enums.ClubTournamentParticipantStatusEnum;
 import com.tlcn.sportsnet_backend.enums.PaymentStatusEnum;
-import com.tlcn.sportsnet_backend.enums.TournamentParticipationTypeEnum;
 import com.tlcn.sportsnet_backend.error.InvalidDataException;
 import com.tlcn.sportsnet_backend.repository.*;
-import com.tlcn.sportsnet_backend.util.VNPayUtil;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.text.SimpleDateFormat;
 import java.time.Instant;
-import java.util.*;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class TournamentPaymentService {
 
-    private final VNPayConfig config;
+    private static final long EXPIRY_MINUTES = 15;
+    private static final Pattern TXN_REF_PATTERN = Pattern.compile("BSN\\d+");
+
+    private final SePayConfig config;
     private final TournamentPaymentRepository paymentRepo;
     private final TournamentParticipantRepository participantRepo;
     private final TournamentTeamRepository teamRepo;
     private final AccountRepository accountRepo;
     private final TournamentCategoryRepository categoryRepo;
     private final ClubTournamentParticipantRepository clubParticipantRepo;
-    private final AdminNotificationService adminNotificationService;
-
-    @Value("${vnpay.client-ip:127.0.0.1}")
-    private String vnpClientIp;
-
-    private static final SimpleDateFormat VNPAY_DATE_FORMAT = new SimpleDateFormat("yyyyMMddHHmmss");
 
     // ========== INDIVIDUAL TOURNAMENT ==========
 
-    public VNPayCreateResponse createPayment(String categoryId, Double amount) {
+    public SePayCreateResponse createPayment(String categoryId, Double amount) {
         Account account = getCurrentAccount();
         TournamentCategory category = categoryRepo.findById(categoryId)
                 .orElseThrow(() -> new InvalidDataException("Category not found"));
         boolean isDouble = category.getCategory() != BadmintonCategoryEnum.MEN_SINGLE
                 && category.getCategory() != BadmintonCategoryEnum.WOMEN_SINGLE;
 
-        String txnRef = String.valueOf(System.currentTimeMillis());
+        String txnRef = generateTxnRef();
 
-        // Create payment record
         TournamentPayment payment = TournamentPayment.builder()
                 .txnRef(txnRef)
                 .amount(amount)
@@ -65,19 +65,12 @@ public class TournamentPaymentService {
         }
         paymentRepo.save(payment);
 
-        // Build VNPay URL
-        Map<String, String> params = buildVNPayParams(
-                txnRef,
-                amount,
-                "Thanh toan le phi thi dau",
-                vnpClientIp
-        );
-        return buildVNPayResponse(params);
+        return buildSePayResponse(payment);
     }
 
     // ========== CLUB TOURNAMENT ==========
 
-    public VNPayCreateResponse createClubPayment(String participantId, Double amount) {
+    public SePayCreateResponse createClubPayment(String participantId, Double amount) {
         Account account = getCurrentAccount();
 
         ClubTournamentParticipant clubParticipant = clubParticipantRepo.findByIdWithDetails(participantId)
@@ -99,13 +92,12 @@ public class TournamentPaymentService {
                         ? tournament.getClubRegistrationFee().doubleValue()
                         : 0.0);
 
-        String txnRef = String.valueOf(System.currentTimeMillis());
+        String txnRef = generateTxnRef();
 
-        // Update status to PAYMENT_REQUIRED before redirecting to VNPay
+        // Update status to PAYMENT_REQUIRED while waiting for the transfer
         clubParticipant.setStatus(ClubTournamentParticipantStatusEnum.PAYMENT_REQUIRED);
         clubParticipantRepo.save(clubParticipant);
 
-        // Create payment record
         TournamentPayment payment = TournamentPayment.builder()
                 .txnRef(txnRef)
                 .amount(paymentAmount)
@@ -114,80 +106,89 @@ public class TournamentPaymentService {
                 .build();
         paymentRepo.save(payment);
 
-        // Build VNPay URL
-        Map<String, String> params = buildVNPayParams(
-                txnRef,
-                paymentAmount,
-                "Thanh toan phi dang ky CLB: " + tournament.getName(),
-                vnpClientIp
-        );
-        return buildVNPayResponse(params);
+        return buildSePayResponse(payment);
     }
 
-    // ========== VNPAY CALLBACK ==========
+    // ========== STATUS POLLING ==========
 
-    public VNPayReturnResponse handleReturn(Map<String, String> params) {
-        String txnRef = params.get("vnp_TxnRef");
-        String responseCode = params.get("vnp_ResponseCode");
-        String transactionNo = params.get("vnp_TransactionNo");
-        String bankCode = params.get("vnp_BankCode");
-
+    public PaymentStatusResponse getStatus(String txnRef) {
         TournamentPayment payment = paymentRepo.findByTxnRef(txnRef)
-                .orElseThrow(() -> new RuntimeException("Payment not found"));
+                .orElseThrow(() -> new InvalidDataException("Payment not found"));
+        return PaymentStatusResponse.builder()
+                .status(payment.getStatus().toString())
+                .build();
+    }
 
-        if ("00".equals(responseCode)) {
-            payment.setStatus(PaymentStatusEnum.SUCCESS);
-            payment.setPaidAt(Instant.now());
-            payment.setVnpTransactionNo(transactionNo);
-            payment.setBankCode(bankCode);
-            // Update club participant to PAID
-            if (payment.getClubTournamentParticipant() != null) {
-                ClubTournamentParticipant cp = payment.getClubTournamentParticipant();
-                cp.setStatus(ClubTournamentParticipantStatusEnum.PAID);
-                clubParticipantRepo.save(cp);
-            }
-        } else {
-            payment.setStatus(PaymentStatusEnum.FAILED);
-            // Rollback club participant to PENDING
-            if (payment.getClubTournamentParticipant() != null) {
-                ClubTournamentParticipant cp = payment.getClubTournamentParticipant();
-                cp.setStatus(ClubTournamentParticipantStatusEnum.PENDING);
-                clubParticipantRepo.save(cp);
-                adminNotificationService.notifyAllAdmins(
-                        "Thanh toán giải đấu thất bại",
-                        "CLB \"" + cp.getClub().getName() + "\" thanh toán thất bại cho giải \"" + cp.getTournament().getName() + "\". Mã lỗi VNPay: " + responseCode,
-                        "/admin/tournaments"
-                );
-            } else {
-                adminNotificationService.notifyAllAdmins(
-                        "Thanh toán thất bại",
-                        "Giao dịch " + txnRef + " thất bại. Mã lỗi VNPay: " + responseCode,
-                        "/admin/tournaments"
-                );
-            }
+    // ========== SEPAY WEBHOOK ==========
+
+    @Transactional
+    public void handleWebhook(SePayWebhookRequest req) {
+        log.info("SePay webhook received: {}", req);
+
+        if (!"in".equals(req.getTransferType())) {
+            log.info("Ignoring SePay webhook id={} — transferType={}", req.getId(), req.getTransferType());
+            return;
+        }
+        if (req.getId() != null && paymentRepo.existsBySepayTxId(req.getId())) {
+            log.info("Ignoring SePay webhook id={} — already processed", req.getId());
+            return;
+        }
+
+        String txnRef = extractTxnRef(req.getContent());
+        if (txnRef == null) {
+            log.warn("SePay webhook id={} — could not extract txnRef from content='{}'", req.getId(), req.getContent());
+            return;
+        }
+
+        TournamentPayment payment = paymentRepo.findByTxnRef(txnRef).orElse(null);
+        if (payment == null) {
+            log.warn("SePay webhook id={} — no payment found for txnRef={}", req.getId(), txnRef);
+            return;
+        }
+        if (payment.getStatus() != PaymentStatusEnum.PENDING) {
+            log.warn("SePay webhook id={} — payment {} is not PENDING (status={})", req.getId(), txnRef, payment.getStatus());
+            return;
+        }
+        if (req.getTransferAmount() == null || req.getTransferAmount() < payment.getAmount()) {
+            log.warn("SePay webhook id={} — insufficient amount for txnRef={}: received={}, expected={}",
+                    req.getId(), txnRef, req.getTransferAmount(), payment.getAmount());
+            return;
+        }
+
+        payment.setStatus(PaymentStatusEnum.SUCCESS);
+        payment.setPaidAt(Instant.now());
+        payment.setSepayTxId(req.getId());
+        payment.setBankCode(req.getGateway());
+
+        if (payment.getClubTournamentParticipant() != null) {
+            ClubTournamentParticipant cp = payment.getClubTournamentParticipant();
+            cp.setStatus(ClubTournamentParticipantStatusEnum.PAID);
+            clubParticipantRepo.save(cp);
         }
 
         paymentRepo.save(payment);
+        log.info("SePay webhook id={} — payment {} marked SUCCESS", req.getId(), txnRef);
+    }
 
-        // Build response
-        VNPayReturnResponse.VNPayReturnResponseBuilder builder = VNPayReturnResponse.builder()
-                .status(payment.getStatus().toString());
+    // ========== SCHEDULED EXPIRY ==========
 
-        if (payment.getClubTournamentParticipant() != null) {
-            builder.tournamentId(payment.getClubTournamentParticipant().getTournament().getId())
-                    .participantId(payment.getClubTournamentParticipant().getId())
-                    .participationType(TournamentParticipationTypeEnum.CLUB);
-        } else if (payment.getParticipant() != null) {
-            builder.tournamentId(payment.getParticipant().getCategory().getTournament().getId())
-                    .categoryId(payment.getParticipant().getCategory().getId())
-                    .participationType(TournamentParticipationTypeEnum.INDIVIDUAL);
-        } else if (payment.getTeam() != null) {
-            builder.tournamentId(payment.getTeam().getCategory().getTournament().getId())
-                    .categoryId(payment.getTeam().getCategory().getId())
-                    .participationType(TournamentParticipationTypeEnum.INDIVIDUAL);
+    @Scheduled(fixedRate = 60000)
+    @Transactional
+    public void expireStalePayments() {
+        Instant cutoff = Instant.now().minus(EXPIRY_MINUTES, ChronoUnit.MINUTES);
+        List<TournamentPayment> stale = paymentRepo.findByStatusAndCreatedAtBefore(PaymentStatusEnum.PENDING, cutoff);
+        for (TournamentPayment payment : stale) {
+            payment.setStatus(PaymentStatusEnum.EXPIRED);
+            if (payment.getClubTournamentParticipant() != null) {
+                ClubTournamentParticipant cp = payment.getClubTournamentParticipant();
+                if (cp.getStatus() == ClubTournamentParticipantStatusEnum.PAYMENT_REQUIRED) {
+                    cp.setStatus(ClubTournamentParticipantStatusEnum.PENDING);
+                    clubParticipantRepo.save(cp);
+                }
+            }
+            paymentRepo.save(payment);
+            log.info("Payment {} expired after {} minutes", payment.getTxnRef(), EXPIRY_MINUTES);
         }
-
-        return builder.build();
     }
 
     // ========== PRIVATE HELPERS ==========
@@ -198,28 +199,30 @@ public class TournamentPaymentService {
                 .orElseThrow(() -> new InvalidDataException("Account not found"));
     }
 
-    private Map<String, String> buildVNPayParams(String txnRef, Double amount, String orderInfo, String ipAddr) {
-        Map<String, String> params = new TreeMap<>();
-        params.put("vnp_Version", "2.1.0");
-        params.put("vnp_Command", "pay");
-        params.put("vnp_TmnCode", config.getTmnCode());
-        params.put("vnp_Amount", String.valueOf(Math.round(amount * 100)));
-        params.put("vnp_CurrCode", "VND");
-        params.put("vnp_TxnRef", txnRef);
-        params.put("vnp_OrderInfo", orderInfo);
-        params.put("vnp_OrderType", "other");
-        params.put("vnp_Locale", "vn");
-        params.put("vnp_IpAddr", ipAddr);
-        params.put("vnp_ReturnUrl", config.getReturnUrl());
-        params.put("vnp_CreateDate", VNPAY_DATE_FORMAT.format(new Date()));
-        return params;
+    private String generateTxnRef() {
+        return "BSN" + System.currentTimeMillis();
     }
 
-    private VNPayCreateResponse buildVNPayResponse(Map<String, String> params) {
-        String query = VNPayUtil.buildQuery(params);
-        String secureHash = VNPayUtil.hmacSHA512(config.getHashSecret(), query);
-        return VNPayCreateResponse.builder()
-                .paymentUrl(config.getPayUrl() + "?" + query + "&vnp_SecureHash=" + secureHash)
+    private String extractTxnRef(String content) {
+        if (content == null) return null;
+        Matcher matcher = TXN_REF_PATTERN.matcher(content);
+        return matcher.find() ? matcher.group() : null;
+    }
+
+    private SePayCreateResponse buildSePayResponse(TournamentPayment payment) {
+        long amount = Math.round(payment.getAmount());
+        String qrUrl = "https://qr.sepay.vn/img"
+                + "?acc=" + config.getBankAccount()
+                + "&bank=" + config.getBankName()
+                + "&amount=" + amount
+                + "&des=" + payment.getTxnRef();
+        return SePayCreateResponse.builder()
+                .txnRef(payment.getTxnRef())
+                .amount(payment.getAmount())
+                .qrUrl(qrUrl)
+                .bankAccount(config.getBankAccount())
+                .bankName(config.getBankName())
+                .expiresAt(payment.getCreatedAt().plus(EXPIRY_MINUTES, ChronoUnit.MINUTES))
                 .build();
     }
 }
