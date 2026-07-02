@@ -44,7 +44,7 @@
 - **Tournament System**: Full tournament management with brackets, matches, and payments
 - **Social Network**: Posts, comments, likes, friendships, and real-time messaging
 - **Reputation System**: Track player ratings and club reputation scores
-- **Payment Integration**: VNPay payment gateway for tournament fees
+- **Payment Integration**: SePay VietQR bank transfer for tournament fees
 - **Real-time Communication**: WebSocket-based messaging and notifications
 
 ---
@@ -93,7 +93,7 @@
 - Participant registration
 - Team formation (doubles)
 - Partner invitations
-- Payment processing via VNPay
+- Payment processing via SePay (VietQR)
 - Tournament history tracking
 
 ### 📱 Social Features
@@ -125,9 +125,9 @@
 - Facility association with clubs and events
 
 ### 💳 Payment Integration
-- VNPay payment gateway integration
+- SePay VietQR bank transfer integration
 - Tournament fee processing
-- Payment status tracking
+- Payment status tracking (polling)
 - Payment history
 
 ### 📁 File Management
@@ -187,7 +187,7 @@ Before you begin, ensure you have the following installed:
 
 ### Optional
 - **Firebase Project** (for Firebase authentication)
-- **VNPay Merchant Account** (for payment integration)
+- **SePay Account** (my.sepay.vn — for VietQR payment integration)
 - **Gmail Account** (for email service)
 
 ---
@@ -232,10 +232,10 @@ app:
     upload-dir: uploads/
     base-url: http://localhost:8080/uploads
 
-vnpay:
-  tmnCode: your_vnpay_tmn_code
-  hashSecret: your_vnpay_hash_secret
-  returnUrl: http://localhost:3000/payment/vnpay-return
+sepay:
+  webhookKey: your_sepay_webhook_api_key
+  bankAccount: your_bank_account_number
+  bankName: VPBank
 ```
 
 ### 4. Firebase Configuration
@@ -560,9 +560,41 @@ SPRING_DATASOURCE_URL=jdbc:mysql://your-db-host:3306/sports_net
 SPRING_DATASOURCE_USERNAME=your_username
 SPRING_DATASOURCE_PASSWORD=your_password
 JWT_BASE64_SECRET=your_secret_key
-VNPAY_TMN_CODE=your_tmn_code
-VNPAY_HASH_SECRET=your_hash_secret
+SEPAY_WEBHOOK_KEY=your_sepay_webhook_api_key
+SEPAY_BANK_ACCOUNT=your_bank_account_number
+SEPAY_BANK_NAME=VPBank
 ```
+
+### 💳 Thanh toán SePay
+
+Dự án dùng [SePay](https://sepay.vn) để nhận thanh toán lệ phí giải đấu qua chuyển khoản
+ngân hàng (VietQR) thay vì cổng thanh toán trung gian. Người dùng quét mã QR (hoặc chuyển
+khoản thủ công) và SePay gọi webhook về backend để xác nhận tự động.
+
+**1. Biến môi trường** (đặt trong `.env`):
+
+| Biến | Mô tả |
+|------|-------|
+| `SEPAY_WEBHOOK_KEY` | API Key dùng để xác thực webhook, phải khớp với key cấu hình trên my.sepay.vn |
+| `SEPAY_BANK_ACCOUNT` | Số tài khoản ngân hàng nhận tiền |
+| `SEPAY_BANK_NAME` | Mã ngân hàng dùng cho `qr.sepay.vn` (ví dụ `VPBank`, `MBBank`, `Vietcombank`) |
+
+**2. Cấu hình webhook trên my.sepay.vn**:
+1. Đăng nhập [my.sepay.vn](https://my.sepay.vn) → **Tích hợp** → **Webhooks** → Thêm webhook mới.
+2. **URL nhận webhook**: `{domain}/api/payment/sepay-webhook` (ví dụ `https://api.badmintonnet.vn/api/payment/sepay-webhook`).
+3. **Kiểu xác thực**: chọn **API Key**, dán giá trị đúng bằng `SEPAY_WEBHOOK_KEY` — SePay sẽ gửi
+   header `Authorization: Apikey <key>` với mỗi request.
+4. **Sự kiện**: chỉ chọn giao dịch **tiền vào** (`transferType = in`).
+
+**3. Test local bằng ngrok**:
+```bash
+ngrok http 8080
+```
+Lấy URL public dạng `https://xxxx.ngrok-free.app`, đặt làm URL webhook trên my.sepay.vn
+(`https://xxxx.ngrok-free.app/api/payment/sepay-webhook`). Tạo một giao dịch thử trên app
+(bấm "Thanh toán"), chuyển khoản thật (hoặc dùng chức năng giả lập giao dịch của SePay nếu có),
+rồi theo dõi log backend — mỗi webhook nhận được sẽ được log dạng
+`SePay webhook received: ...` để đối soát khi cần.
 
 ### Docker Deployment (Optional)
 
@@ -650,7 +682,7 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 - Spring Boot community
 - MySQL team
 - Firebase team
-- VNPay for payment integration
+- SePay for VietQR payment integration
 - All contributors and users
 
 ---

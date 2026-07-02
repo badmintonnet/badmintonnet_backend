@@ -8,6 +8,6 @@ import lombok.experimental.FieldDefaults;
 @NoArgsConstructor
 @AllArgsConstructor
 @FieldDefaults(level = AccessLevel.PRIVATE)
-public class VNPayCreateResponse {
-    String paymentUrl;
+public class PaymentStatusResponse {
+    String status;
 }

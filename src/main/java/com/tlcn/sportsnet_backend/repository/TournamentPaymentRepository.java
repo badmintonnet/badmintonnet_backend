@@ -8,6 +8,8 @@ import com.tlcn.sportsnet_backend.enums.PaymentStatusEnum;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -20,4 +22,8 @@ public interface TournamentPaymentRepository extends JpaRepository<TournamentPay
     // Club tournament payment queries
     Optional<TournamentPayment> findByClubTournamentParticipant_Id(String participantId);
     boolean existsByClubTournamentParticipantAndStatus(ClubTournamentParticipant ctp, PaymentStatusEnum status);
+
+    // SePay webhook processing
+    boolean existsBySepayTxId(Long sepayTxId);
+    List<TournamentPayment> findByStatusAndCreatedAtBefore(PaymentStatusEnum status, Instant cutoff);
 }

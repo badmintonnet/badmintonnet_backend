@@ -71,12 +71,10 @@ supabase:
   bucket: ${SUPABASE_BUCKET:}
   base-public-url: ${SUPABASE_BASE_PUBLIC_URL:}
 
-vnpay:
-  tmnCode: ${VNPAY_TMN_CODE:}
-  hashSecret: ${VNPAY_HASH_SECRET:}
-  returnUrl: ${VNPAY_RETURN_URL:http://localhost:3000/payment/vnpay-return}
-  payUrl: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
-  client-ip: ${VNPAY_CLIENT_IP:127.0.0.1}
+sepay:
+  webhookKey: ${SEPAY_WEBHOOK_KEY:}
+  bankAccount: ${SEPAY_BANK_ACCOUNT:}
+  bankName: ${SEPAY_BANK_NAME:}
 
 sendgrid:
   api-key: ${SENDGRID_API_KEY:}
