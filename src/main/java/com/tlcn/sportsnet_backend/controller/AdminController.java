@@ -3,6 +3,7 @@ package com.tlcn.sportsnet_backend.controller;
 import com.tlcn.sportsnet_backend.dto.ApiResponse;
 import com.tlcn.sportsnet_backend.dto.dashboard.DashboardPeriod;
 import com.tlcn.sportsnet_backend.dto.tournament.TournamentCreateRequest;
+import com.tlcn.sportsnet_backend.dto.tournament.TournamentUpdateRequest;
 import com.tlcn.sportsnet_backend.enums.ClubStatusEnum;
 import com.tlcn.sportsnet_backend.service.*;
 import lombok.RequiredArgsConstructor;
@@ -78,6 +79,11 @@ public class AdminController {
         return ResponseEntity.ok(tournamentService.createTournament(tournament));
 
     }
+    @PutMapping("/tournament/{id}")
+    public ResponseEntity<?> updateTournament(@PathVariable String id, @RequestBody TournamentUpdateRequest tournament) {
+        return ResponseEntity.ok(tournamentService.updateTournament(id, tournament));
+    }
+
     @PostMapping("/tournament/upload")
     public ResponseEntity<?> uploadFiles(@RequestParam("files") List<MultipartFile> files) {
         if (files == null || files.isEmpty()) {
