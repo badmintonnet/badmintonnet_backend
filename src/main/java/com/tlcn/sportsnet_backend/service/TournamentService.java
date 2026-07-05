@@ -111,6 +111,45 @@ public class TournamentService {
         tournament.setCategories(tournamentCategories);
         return toTournamentResponse(tournament);
     }
+
+    public TournamentResponse updateTournament(String tournamentId, TournamentUpdateRequest request) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        Account account = accountRepository.findByEmail(authentication.getName()).orElseThrow(() -> new InvalidDataException("Account not found"));
+        Set<Role> roles = account.getRoles();
+        if(roles.stream()
+                .noneMatch(role -> role.getName().equals("ROLE_ADMIN"))) {
+            throw new InvalidDataException("You are not an admin");
+        }
+
+        Tournament tournament = tournamentRepository.findById(tournamentId)
+                .orElseThrow(() -> new InvalidDataException("Không tìm thấy giải đấu"));
+
+        Facility facility = null;
+        if (request.getFacilityId() != null && !request.getFacilityId().isBlank()) {
+            facility = facilityRepository.findById(request.getFacilityId())
+                    .orElseThrow(() -> new InvalidDataException("Facility not found"));
+        }
+
+        if (facility == null && (request.getLocation() == null || request.getLocation().isBlank())) {
+            throw new InvalidDataException("Cần chọn cơ sở hoặc nhập địa điểm tùy chỉnh");
+        }
+
+        tournament.setName(request.getName());
+        tournament.setDescription(request.getDescription());
+        tournament.setLocation(request.getLocation());
+        tournament.setFacility(facility);
+        tournament.setRules(request.getRules());
+        if (request.getLogoUrl() != null && !request.getLogoUrl().isBlank()) {
+            tournament.setLogoUrl(request.getLogoUrl());
+        }
+        if (request.getBannerUrl() != null && !request.getBannerUrl().isBlank()) {
+            tournament.setBannerUrl(request.getBannerUrl());
+        }
+
+        tournament = tournamentRepository.save(tournament);
+        return toTournamentResponse(tournament);
+    }
+
     public PagedResponse<TournamentResponse> getAllTournament(
             int page,
             int size,
