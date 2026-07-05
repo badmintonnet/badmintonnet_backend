@@ -98,44 +98,89 @@ public class TournamentBracketService {
 
         int n = participants.size();
         int bracketSize = nextPowerOfTwo(n);
-
-        List<T> list = new ArrayList<>(participants);
-
-        while (list.size() < bracketSize) list.add(null);
-
         int totalRounds = (int) (Math.log(bracketSize) / Math.log(2));
+        int firstRoundMatches = bracketSize / 2;
+        int byes = bracketSize - n; // số suất "miễn đấu"
+
+        List<T> reals = new ArrayList<>(participants);
+
+        // Rải đều các suất bye vào các trận vòng 1 (mỗi trận bye chỉ 1 VĐV).
+        // Vì bracketSize là lũy thừa 2 nhỏ nhất >= n nên luôn có byes < firstRoundMatches,
+        // do đó KHÔNG bao giờ tồn tại trận rỗng (null vs null).
+        boolean[] isByeMatch = new boolean[firstRoundMatches];
+        for (int i = 0; i < byes; i++) {
+            int idx = (int) Math.round((double) i * firstRoundMatches / Math.max(1, byes));
+            if (idx >= firstRoundMatches) idx = firstRoundMatches - 1;
+            while (isByeMatch[idx]) idx = (idx + 1) % firstRoundMatches;
+            isByeMatch[idx] = true;
+        }
+
+        // Slot người chơi của vòng đang xét (độ dài = số slot của vòng đó).
+        String[] curIds = new String[bracketSize];
+        String[] curNames = new String[bracketSize];
+
+        int rp = 0;
+        for (int m = 0; m < firstRoundMatches; m++) {
+            T p1 = reals.get(rp++);
+            curIds[2 * m] = p1.getId();
+            curNames[2 * m] = p1.getDisplayName();
+            if (!isByeMatch[m]) {
+                T p2 = reals.get(rp++);
+                curIds[2 * m + 1] = p2.getId();
+                curNames[2 * m + 1] = p2.getDisplayName();
+            }
+            // Trận bye: slot thứ 2 để null → xử lý auto-advance ở dưới.
+        }
 
         List<TournamentMatch> allMatches = new ArrayList<>();
-        List<T> current = list;
+        int curRoundSlots = bracketSize;
 
         for (int round = 1; round <= totalRounds; round++) {
 
-            List<T> nextRound = new ArrayList<>();
-            int index = 1;
+            int matchesThisRound = curRoundSlots / 2;
+            // winner của mỗi trận (điền sẵn cho trận bye, null cho trận thường)
+            String[] winnerIds = new String[matchesThisRound];
+            String[] winnerNames = new String[matchesThisRound];
 
-            for (int i = 0; i < current.size(); i += 2) {
+            for (int m = 0; m < matchesThisRound; m++) {
 
-                T p1 = current.get(i);
-                T p2 = current.get(i + 1);
+                String id1 = curIds[2 * m];
+                String name1 = curNames[2 * m];
+                String id2 = curIds[2 * m + 1];
+                String name2 = curNames[2 * m + 1];
 
                 TournamentMatch match = TournamentMatch.builder()
                         .category(category)
                         .round(round)
-                        .matchIndex(index++)
-                        .participant1Id(p1 != null ? p1.getId() : null)
-                        .participant2Id(p2 != null ? p2.getId() : null)
-                        .participant1Name(p1 != null ? p1.getDisplayName() : null)
-                        .participant2Name(p2 != null ? p2.getDisplayName() : null)
+                        .matchIndex(m + 1)
+                        .participant1Id(id1)
+                        .participant2Id(id2)
+                        .participant1Name(name1)
+                        .participant2Name(name2)
                         .status(MatchStatus.NOT_STARTED)
                         .build();
 
+                // Trận bye ở vòng 1 (đúng 1 phía có VĐV): tự thắng, tự vào vòng sau.
+                boolean oneSideEmpty = (id1 == null) ^ (id2 == null);
+                if (round == 1 && oneSideEmpty) {
+                    String wId = id1 != null ? id1 : id2;
+                    String wName = id1 != null ? name1 : name2;
+                    match.setWinnerId(wId);
+                    match.setWinnerName(wName);
+                    match.setStatus(MatchStatus.FINISHED);
+                    winnerIds[m] = wId;
+                    winnerNames[m] = wName;
+                }
+
                 matchRepo.save(match);
                 allMatches.add(match);
-
-                nextRound.add(null);
             }
 
-            current = nextRound;
+            // Slot cho vòng kế tiếp: winner trận bye được điền sẵn,
+            // trận thường để null (sẽ điền khi có kết quả qua advanceWinner()).
+            curIds = winnerIds;
+            curNames = winnerNames;
+            curRoundSlots = matchesThisRound;
         }
 
         return allMatches.stream()
