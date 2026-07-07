@@ -125,6 +125,7 @@ public class TournamentCategoryService {
 
         return TournamentCategoryDetailResponse.builder()
                 .id(tournamentCategory.getId())
+                .tournamentId(tournamentCategory.getTournament().getId())
                 .tournamentName(tournamentCategory.getTournament().getName())
                 .facility(tournamentCategory.getTournament().getFacility() != null ? toFacilityResponse(tournamentCategory.getTournament().getFacility()) : null)
                 .startDate(tournamentCategory.getTournament().getStartDate())
@@ -150,6 +151,11 @@ public class TournamentCategoryService {
                 .partner(accountFriend)
                 .paid(paid)
                 .scheduled(isScheduled)
+                // Club tournament fields — để FE bật tab "CLB đăng ký" và hiển thị phí/roster
+                .clubRegistrationFee(tournamentCategory.getTournament().getClubRegistrationFee())
+                .minClubRosterSize(tournamentCategory.getTournament().getMinClubRosterSize())
+                .maxClubRosterSize(tournamentCategory.getTournament().getMaxClubRosterSize())
+                .teamMatchFormat(tournamentCategory.getTournament().getTeamMatchFormat())
                 .build();
     }
 

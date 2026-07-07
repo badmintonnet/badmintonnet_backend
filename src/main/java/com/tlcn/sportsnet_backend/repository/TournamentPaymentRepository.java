@@ -23,6 +23,9 @@ public interface TournamentPaymentRepository extends JpaRepository<TournamentPay
     Optional<TournamentPayment> findByClubTournamentParticipant_Id(String participantId);
     boolean existsByClubTournamentParticipantAndStatus(ClubTournamentParticipant ctp, PaymentStatusEnum status);
 
+    // Payment mới nhất của một đăng ký CLB (dùng để tái sử dụng QR đang chờ / dọn payment hết hạn)
+    Optional<TournamentPayment> findTopByClubTournamentParticipant_IdOrderByCreatedAtDesc(String participantId);
+
     // SePay webhook processing
     boolean existsBySepayTxId(Long sepayTxId);
     List<TournamentPayment> findByStatusAndCreatedAtBefore(PaymentStatusEnum status, Instant cutoff);
