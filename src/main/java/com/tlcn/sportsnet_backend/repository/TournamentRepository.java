@@ -5,6 +5,8 @@ import com.tlcn.sportsnet_backend.enums.TournamentParticipationTypeEnum;
 import com.tlcn.sportsnet_backend.enums.TournamentStatus;
 import io.micrometer.common.lang.NonNull;
 import io.micrometer.common.lang.NonNullApi;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
@@ -120,4 +122,10 @@ public interface TournamentRepository extends JpaRepository<Tournament, String> 
     // Fetch tournament by ID for Club Tournament
     @Query("SELECT t FROM Tournament t WHERE t.id = :id")
     Optional<Tournament> findByIdForClubTournament(@Param("id") String id);
+
+    // Khoá bi quan trên row tournament để tuần tự hoá đăng ký/duyệt CLB đồng thời (D1),
+    // tránh vượt maxClubs khi nhiều request chạy song song.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT t FROM Tournament t WHERE t.id = :id")
+    Optional<Tournament> findByIdForUpdate(@Param("id") String id);
 }

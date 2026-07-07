@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
 public class TournamentPaymentService {
 
     private static final long EXPIRY_MINUTES = 15;
-    private static final Pattern TXN_REF_PATTERN = Pattern.compile("BSN\\d+");
+    private static final Pattern TXN_REF_PATTERN = Pattern.compile("BSN[0-9A-Z]+");
 
     private final SePayConfig config;
     private final TournamentPaymentRepository paymentRepo;
@@ -70,7 +70,8 @@ public class TournamentPaymentService {
 
     // ========== CLUB TOURNAMENT ==========
 
-    public SePayCreateResponse createClubPayment(String participantId, Double amount) {
+    @Transactional
+    public SePayCreateResponse createClubPayment(String participantId) {
         Account account = getCurrentAccount();
 
         ClubTournamentParticipant clubParticipant = clubParticipantRepo.findByIdWithDetails(participantId)
@@ -81,16 +82,42 @@ public class TournamentPaymentService {
             throw new InvalidDataException("Chi chu CLB moi co the thanh toan");
         }
 
-        // Verify status
-        if (clubParticipant.getStatus() != ClubTournamentParticipantStatusEnum.PENDING) {
-            throw new InvalidDataException("Chi co the thanh toan khi trang thai PENDING");
+        // Cho phép thanh toán khi đang chờ (PENDING) hoặc đã tạo giao dịch nhưng chưa xong (PAYMENT_REQUIRED).
+        // Trước đây chỉ chấp nhận PENDING → CLB bỏ dở giao dịch bị kẹt tới khi scheduler expire (T1).
+        ClubTournamentParticipantStatusEnum st = clubParticipant.getStatus();
+        if (st != ClubTournamentParticipantStatusEnum.PENDING
+                && st != ClubTournamentParticipantStatusEnum.PAYMENT_REQUIRED) {
+            throw new InvalidDataException("Chi co the thanh toan khi dang cho thanh toan");
         }
 
         Tournament tournament = clubParticipant.getTournament();
-        Double paymentAmount = (amount != null) ? amount
-                : (tournament.getClubRegistrationFee() != null
-                        ? tournament.getClubRegistrationFee().doubleValue()
-                        : 0.0);
+        // Phí LUÔN lấy từ cấu hình giải — KHÔNG nhận từ client (chống bypass phí đăng ký).
+        // VNĐ không có phần lẻ nên làm tròn về số nguyên để khớp số tiền hiển thị trên QR (T5).
+        if (tournament.getClubRegistrationFee() == null
+                || tournament.getClubRegistrationFee().signum() <= 0) {
+            throw new InvalidDataException("Giai dau chua cau hinh phi dang ky CLB");
+        }
+        Double paymentAmount = (double) tournament.getClubRegistrationFee()
+                .setScale(0, java.math.RoundingMode.HALF_UP).longValueExact();
+
+        // Tái sử dụng giao dịch PENDING còn hạn (idempotent) thay vì tạo trùng.
+        TournamentPayment existing = paymentRepo
+                .findTopByClubTournamentParticipant_IdOrderByCreatedAtDesc(participantId)
+                .orElse(null);
+        if (existing != null && existing.getStatus() == PaymentStatusEnum.PENDING) {
+            Instant expiry = existing.getCreatedAt().plus(EXPIRY_MINUTES, ChronoUnit.MINUTES);
+            if (Instant.now().isBefore(expiry)) {
+                // QR cũ còn hiệu lực → trả lại chính nó, đảm bảo participant ở PAYMENT_REQUIRED
+                if (st != ClubTournamentParticipantStatusEnum.PAYMENT_REQUIRED) {
+                    clubParticipant.setStatus(ClubTournamentParticipantStatusEnum.PAYMENT_REQUIRED);
+                    clubParticipantRepo.save(clubParticipant);
+                }
+                return buildSePayResponse(existing);
+            }
+            // Hết hạn nhưng scheduler chưa quét → chủ động expire rồi tạo giao dịch mới
+            existing.setStatus(PaymentStatusEnum.EXPIRED);
+            paymentRepo.save(existing);
+        }
 
         String txnRef = generateTxnRef();
 
@@ -114,6 +141,14 @@ public class TournamentPaymentService {
     public PaymentStatusResponse getStatus(String txnRef) {
         TournamentPayment payment = paymentRepo.findByTxnRef(txnRef)
                 .orElseThrow(() -> new InvalidDataException("Payment not found"));
+
+        // Chỉ chủ thể liên quan mới được xem trạng thái giao dịch
+        Account me = getCurrentAccount();
+        ClubTournamentParticipant cp = payment.getClubTournamentParticipant();
+        if (cp != null && !cp.getClub().getOwner().getId().equals(me.getId())) {
+            throw new InvalidDataException("Khong co quyen xem giao dich nay");
+        }
+
         return PaymentStatusResponse.builder()
                 .status(payment.getStatus().toString())
                 .build();
@@ -200,7 +235,10 @@ public class TournamentPaymentService {
     }
 
     private String generateTxnRef() {
-        return "BSN" + System.currentTimeMillis();
+        // BSN + timestamp + phần base36 ngẫu nhiên → tránh trùng khi tạo cùng millisecond.
+        String rand = Long.toString(Math.abs(java.util.UUID.randomUUID().getMostSignificantBits()), 36)
+                .toUpperCase();
+        return "BSN" + System.currentTimeMillis() + rand;
     }
 
     private String extractTxnRef(String content) {

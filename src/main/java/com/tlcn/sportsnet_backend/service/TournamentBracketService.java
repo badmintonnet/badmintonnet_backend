@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.LoggerFactory;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -194,6 +195,7 @@ public class TournamentBracketService {
         return p;
     }
 
+    @Transactional
     public TournamentMatchResponse updateMatchResult(String matchId, UpdateMatchResultRequest req) {
 
         TournamentMatch match = matchRepo.findById(matchId)

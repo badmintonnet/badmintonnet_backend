@@ -302,6 +302,7 @@ public class TournamentService {
             TournamentCategoryDetailResponse tournamentCategoryResponse = TournamentCategoryDetailResponse.builder()
                     .category(tournamentCategory.getCategory())
                     .id(tournamentCategory.getId())
+                    .tournamentId(tournamentCategory.getTournament().getId())
                     .currentParticipantCount(currentCount)
                     .maxParticipants(tournamentCategory.getMaxParticipants())
                     .minLevel(tournamentCategory.getMinLevel())

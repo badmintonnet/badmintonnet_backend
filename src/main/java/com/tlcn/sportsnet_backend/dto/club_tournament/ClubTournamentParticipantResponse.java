@@ -40,4 +40,7 @@ public class ClubTournamentParticipantResponse {
     // Roster
     List<ClubRosterMemberResponse> roster;
     int rosterSize;
+
+    // Lineup đã xếp đủ tất cả vị trí theo teamMatchFormat chưa (cho stepper FE) - L4
+    boolean lineupComplete;
 }

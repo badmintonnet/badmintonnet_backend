@@ -20,6 +20,7 @@ import java.util.List;
 @FieldDefaults(level = AccessLevel.PRIVATE)
 public class TournamentCategoryDetailResponse {
     String id;
+    String tournamentId;
     String tournamentName;
     FacilityResponse facility;
     LocalDateTime startDate;
@@ -47,6 +48,12 @@ public class TournamentCategoryDetailResponse {
     List<TournamentPartnerInvitationResponse> requests;
     TournamentPartnerInvitationResponse response;
     AccountFriend partner;
+
+    // Club tournament fields (chỉ có giá trị khi participationType = CLUB) — FE dùng để bật tab "CLB đăng ký"
+    BigDecimal clubRegistrationFee;
+    Integer minClubRosterSize;
+    Integer maxClubRosterSize;
+    String teamMatchFormat;
 }
 
 

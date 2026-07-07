@@ -27,12 +27,12 @@ public class TournamentPaymentController {
     }
 
     // Tạo thanh toán cho Club Tournament
+    // Số tiền LUÔN được tính phía server từ phí giải — không nhận từ client (chống bypass phí)
     @PostMapping("/club/create")
     public ResponseEntity<?> createClubPayment(
-            @RequestParam String participantId,
-            @RequestParam(required = false) Double amount
+            @RequestParam String participantId
     ) {
-        return ResponseEntity.ok(paymentService.createClubPayment(participantId, amount));
+        return ResponseEntity.ok(paymentService.createClubPayment(participantId));
     }
 
     @GetMapping("/{txnRef}/status")
@@ -55,8 +55,9 @@ public class TournamentPaymentController {
             paymentService.handleWebhook(body);
         } catch (Exception e) {
             log.error("Error processing SePay webhook: {}", body, e);
+            // Trả lỗi để SePay retry — tránh mất giao dịch hợp lệ khi xử lý thất bại (T4)
+            return ResponseEntity.status(500).body(Map.of("success", false));
         }
-        // Luôn trả 200 khi đã xác thực thành công để SePay không retry liên tục
         return ResponseEntity.ok(Map.of("success", true));
     }
 }

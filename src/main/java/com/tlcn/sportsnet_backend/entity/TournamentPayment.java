@@ -35,6 +35,7 @@ public class TournamentPayment {
     ClubTournamentParticipant clubTournamentParticipant;
 
     // Mã giao dịch bạn gửi cho cổng thanh toán (nội dung chuyển khoản SePay / vnp_TxnRef cũ)
+    @Column(unique = true)
     String txnRef;
 
     // Mã giao dịch VNPay trả về (vnp_TransactionNo) — giữ lại để đọc dữ liệu VNPay cũ

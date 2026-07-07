@@ -26,11 +26,17 @@ public interface ClubTournamentParticipantRepository extends JpaRepository<ClubT
            "WHERE ctp.id = :id")
     Optional<ClubTournamentParticipant> findByIdWithDetails(@Param("id") String id);
 
-    // Kiểm tra CLB đã đăng ký tournament này chưa
+    // Kiểm tra CLB đã đăng ký tournament này chưa (mọi trạng thái)
     boolean existsByClubAndTournament(Club club, Tournament tournament);
 
-    // Đếm số CLB đã đăng ký tournament
+    // Đếm số CLB đã đăng ký tournament (mọi trạng thái)
     int countByTournament(Tournament tournament);
+
+    // Đếm số CLB đăng ký còn hiệu lực (loại CANCELLED/REJECTED) - dùng cho check capacity khi đăng ký
+    @Query("SELECT COUNT(ctp) FROM ClubTournamentParticipant ctp " +
+           "WHERE ctp.tournament = :tournament AND ctp.status NOT IN :inactive")
+    int countActiveByTournament(@Param("tournament") Tournament tournament,
+                                @Param("inactive") List<ClubTournamentParticipantStatusEnum> inactive);
 
     // Tìm đăng ký của CLB trong tournament - với eager fetch
     @Query("SELECT ctp FROM ClubTournamentParticipant ctp " +

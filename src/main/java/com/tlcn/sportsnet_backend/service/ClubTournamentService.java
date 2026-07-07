@@ -43,6 +43,11 @@ public class ClubTournamentService {
     private final NotificationService notificationService;
     private final AdminNotificationService adminNotificationService;
 
+    // Trạng thái đăng ký không còn hiệu lực (không tính vào capacity, cho phép đăng ký lại)
+    private static final List<ClubTournamentParticipantStatusEnum> INACTIVE_STATUSES = List.of(
+            ClubTournamentParticipantStatusEnum.CANCELLED,
+            ClubTournamentParticipantStatusEnum.REJECTED);
+
     // =========================================================
     // 1. ĐĂNG KÝ CLB THAM GIA TOURNAMENT
     // =========================================================
@@ -89,13 +94,27 @@ public class ClubTournamentService {
         // Kiểm tra thời gian đăng ký
         validateRegistrationDate(tournament);
 
-        // Kiểm tra CLB đã đăng ký tournament này chưa
-        if (clubTournamentParticipantRepository.existsByClubAndTournament(club, tournament)) {
-            throw new InvalidDataException("CLB đã đăng ký giải đấu này rồi");
+        // Khoá bi quan trên tournament để tuần tự hoá check trùng + capacity + insert (D1)
+        tournamentRepository.findByIdForUpdate(tournamentId);
+
+        // Kiểm tra đăng ký hiện có (mọi trạng thái) để xử lý đăng ký lại.
+        // Unique constraint (club_id, tournament_id) không cho insert mới, nên nếu đăng ký cũ
+        // đã CANCELLED/REJECTED thì tái sử dụng chính row đó thay vì tạo mới.
+        ClubTournamentParticipant existing = clubTournamentParticipantRepository
+                .findByClubAndTournament(club, tournament).orElse(null);
+        boolean reactivating = false;
+        if (existing != null) {
+            ClubTournamentParticipantStatusEnum st = existing.getStatus();
+            if (st != ClubTournamentParticipantStatusEnum.CANCELLED
+                    && st != ClubTournamentParticipantStatusEnum.REJECTED) {
+                throw new InvalidDataException("CLB đã đăng ký giải đấu này rồi");
+            }
+            reactivating = true;
         }
 
-        // Kiểm tra số lượng CLB đã đăng ký
-        int currentCount = clubTournamentParticipantRepository.countByTournament(tournament);
+        // Kiểm tra số lượng CLB đã đăng ký (chỉ đếm đăng ký còn hiệu lực - loại CANCELLED/REJECTED)
+        int currentCount = clubTournamentParticipantRepository
+                .countActiveByTournament(tournament, INACTIVE_STATUSES);
         if (tournament.getMaxClubs() != null && currentCount >= tournament.getMaxClubs()) {
             throw new InvalidDataException("Giải đấu đã đủ số lượng CLB tham gia");
         }
@@ -104,12 +123,21 @@ public class ClubTournamentService {
         validateRosterSize(tournament, rosterIds);
         List<ClubMember> rosterMembers = validateRosterMembersByAccountIds(club, tournament, rosterIds);
 
-        // Tạo ClubTournamentParticipant
-        ClubTournamentParticipant participant = ClubTournamentParticipant.builder()
-                .club(club)
-                .tournament(tournament)
-                .status(ClubTournamentParticipantStatusEnum.PENDING)
-                .build();
+        // Tạo mới, hoặc tái sử dụng đăng ký cũ đã hủy/bị từ chối
+        ClubTournamentParticipant participant;
+        if (reactivating) {
+            participant = existing;
+            participant.setStatus(ClubTournamentParticipantStatusEnum.PENDING);
+            // Xóa roster cũ trước khi gán roster mới
+            clubTournamentRosterRepository.deleteAll(
+                    clubTournamentRosterRepository.findByClubTournamentParticipant(participant));
+        } else {
+            participant = ClubTournamentParticipant.builder()
+                    .club(club)
+                    .tournament(tournament)
+                    .status(ClubTournamentParticipantStatusEnum.PENDING)
+                    .build();
+        }
         clubTournamentParticipantRepository.save(participant);
 
         // Tạo roster entries
@@ -168,12 +196,13 @@ public class ClubTournamentService {
             throw new InvalidDataException("Chỉ chủ CLB mới có thể cập nhật roster");
         }
 
-        // Chỉ cho phép cập nhật khi status là PENDING hoặc DRAFT, PAYMENT_REQUIRED
-        if (participant.getStatus() == ClubTournamentParticipantStatusEnum.APPROVED
-                || participant.getStatus() == ClubTournamentParticipantStatusEnum.CANCELLED
-                || participant.getStatus() == ClubTournamentParticipantStatusEnum.ELIMINATED
-                || participant.getStatus() == ClubTournamentParticipantStatusEnum.REJECTED) {
-            throw new InvalidDataException("Không thể cập nhật roster ở trạng thái " + participant.getStatus());
+        // Chỉ cho sửa roster TRƯỚC khi thanh toán (DRAFT/PENDING). Từ PAYMENT_REQUIRED trở đi,
+        // việc xóa+tạo lại roster sẽ âm thầm mất lineup đã chọn và sai lệch dữ liệu đã thanh toán (D2).
+        if (participant.getStatus() != ClubTournamentParticipantStatusEnum.DRAFT
+                && participant.getStatus() != ClubTournamentParticipantStatusEnum.PENDING) {
+            throw new InvalidDataException(
+                    "Chỉ có thể cập nhật roster trước khi thanh toán (trạng thái hiện tại: "
+                            + participant.getStatus() + ")");
         }
 
         Tournament tournament = participant.getTournament();
@@ -258,12 +287,25 @@ public class ClubTournamentService {
             throw new InvalidDataException("Giải đấu đã bắt đầu, không thể duyệt thêm CLB");
         }
 
+        // Khoá bi quan trên tournament để tuần tự hoá capacity check khi duyệt đồng thời (D1)
+        tournamentRepository.findByIdForUpdate(tournament.getId());
+
         // 6. Kiểm tra capacity (số CLB đã approve < maxClubs)
-        int approvedCount = (int) clubTournamentParticipantRepository.findByTournamentIdAndStatus(
-                tournament.getId(), ClubTournamentParticipantStatusEnum.APPROVED).size();
+        long approvedCount = clubTournamentParticipantRepository.countByTournamentIdAndStatus(
+                tournament.getId(), ClubTournamentParticipantStatusEnum.APPROVED);
         if (tournament.getMaxClubs() != null && approvedCount >= tournament.getMaxClubs()) {
             throw new InvalidDataException("Giải đấu đã đủ số lượng CLB được duyệt");
         }
+
+        // 6b. Tái kiểm tra roster còn hợp lệ tại thời điểm duyệt (A4):
+        // giữa lúc thanh toán và duyệt, thành viên có thể đã rời CLB hoặc roster đổi kích thước.
+        List<ClubTournamentRoster> currentRoster =
+                clubTournamentRosterRepository.findByClubTournamentParticipant(participant);
+        List<String> rosterAccountIds = currentRoster.stream()
+                .map(r -> r.getClubMember().getAccount().getId())
+                .toList();
+        validateRosterSize(tournament, rosterAccountIds);
+        validateRosterMembersByAccountIds(club, tournament, rosterAccountIds);
 
         // 7. Approve
         participant.setStatus(ClubTournamentParticipantStatusEnum.APPROVED);
@@ -299,6 +341,16 @@ public class ClubTournamentService {
 
         ClubTournamentParticipant participant = clubTournamentParticipantRepository.findByIdWithDetails(participantId)
                 .orElseThrow(() -> new InvalidDataException("Không tìm thấy đăng ký CLB"));
+
+        // Chỉ từ chối khi CLB chưa vào bảng đấu (tránh reject CLB APPROVED/ELIMINATED
+        // gây bracket mồ côi, và tránh reject CLB đã hủy).
+        ClubTournamentParticipantStatusEnum st = participant.getStatus();
+        if (st != ClubTournamentParticipantStatusEnum.PENDING
+                && st != ClubTournamentParticipantStatusEnum.PAYMENT_REQUIRED
+                && st != ClubTournamentParticipantStatusEnum.PAID) {
+            throw new InvalidDataException("Không thể từ chối đăng ký ở trạng thái " + st);
+        }
+        // TODO(refund): nếu st == PAID, cần khởi tạo hoàn tiền cho CLB (đánh dấu payment / gọi refund SePay).
 
         participant.setStatus(ClubTournamentParticipantStatusEnum.REJECTED);
         clubTournamentParticipantRepository.save(participant);
@@ -397,6 +449,14 @@ public class ClubTournamentService {
     // HELPER METHODS
     // =========================================================
 
+    /** Bảng đấu CLB đã được tạo chưa (category MEN_SINGLE root đã có match). Dùng để khoá lineup (L2). */
+    private boolean isClubBracketGenerated(Tournament tournament) {
+        return tournamentCategoryRepository
+                .findByTournamentIdAndCategory(tournament.getId(), BadmintonCategoryEnum.MEN_SINGLE)
+                .map(cat -> !tournamentMatchRepository.findByCategory(cat).isEmpty())
+                .orElse(false);
+    }
+
     private void validateRegistrationDate(Tournament tournament) {
         LocalDateTime now = LocalDateTime.now();
         // Use registrationEndDate from tournament (common for both individual and club)
@@ -456,14 +516,6 @@ public class ClubTournamentService {
         return members;
     }
 
-    private double parseSkillLevel(String skillLevel) {
-        try {
-            return Double.parseDouble(skillLevel);
-        } catch (Exception e) {
-            return 0.0;
-        }
-    }
-
     private void validateAdmin() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         Account account = accountRepository.findByEmail(authentication.getName())
@@ -479,14 +531,6 @@ public class ClubTournamentService {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         return accountRepository.findByEmail(authentication.getName())
                 .orElseThrow(() -> new InvalidDataException("Không tìm thấy tài khoản"));
-    }
-
-    // Build response với full roster (dùng trong registerClub)
-    private ClubTournamentParticipantResponse buildResponse(ClubTournamentParticipant participant) {
-        // Roster đã được set từ trước khi gọi method này
-        List<ClubTournamentRoster> rosterList = participant.getRoster();
-        List<ClubRosterMemberResponse> rosterResponses = buildRosterResponses(rosterList);
-        return buildBaseResponse(participant, rosterResponses);
     }
 
     // Response đầy đủ (bao gồm full roster) - dùng cho detail
@@ -524,6 +568,7 @@ public class ClubTournamentService {
                 .paid(isPaid(participant.getStatus()))
                 .roster(rosterResponses)
                 .rosterSize(rosterSize)
+                .lineupComplete(computeLineupComplete(tournament, rosterResponses))
                 .build();
     }
 
@@ -550,7 +595,20 @@ public class ClubTournamentService {
                 .paid(isPaid(participant.getStatus()))
                 .roster(rosterResponses)
                 .rosterSize(rosterResponses != null ? rosterResponses.size() : 0)
+                .lineupComplete(computeLineupComplete(tournament, rosterResponses))
                 .build();
+    }
+
+    /** Lineup đã xếp đủ tất cả vị trí theo teamMatchFormat chưa (L4). */
+    private boolean computeLineupComplete(Tournament tournament, List<ClubRosterMemberResponse> rosterResponses) {
+        if (rosterResponses == null || rosterResponses.isEmpty()) return false;
+        TeamMatchFormatDTO format = ClubLineupHelper.parseFormat(tournament.getTeamMatchFormat());
+        int total = ClubLineupHelper.buildPositions(format).size();
+        if (total == 0) return false;
+        long filled = rosterResponses.stream()
+                .filter(r -> r.getPosition() != null && !r.getPosition().isBlank())
+                .count();
+        return filled == total;
     }
 
     /** Tính trạng thái đã thanh toán từ status (entity không có field paid riêng) */
@@ -649,6 +707,11 @@ public class ClubTournamentService {
                 && tournament.getStatus() != TournamentStatus.REGISTRATION_OPEN
                 && tournament.getStatus() != TournamentStatus.REGISTRATION_CLOSED) {
             throw new InvalidDataException("Lineup đã bị khoá khi giải đấu đã bắt đầu");
+        }
+        // Khoá theo sự tồn tại của bảng đấu: generateClubBracket snapshot tên VĐV vào TournamentMatch,
+        // nên sau khi tạo bracket không được sửa lineup dù tournament.status chưa đổi (L2).
+        if (isClubBracketGenerated(tournament)) {
+            throw new InvalidDataException("Lineup đã bị khoá vì bảng đấu đã được tạo");
         }
 
         TeamMatchFormatDTO format = ClubLineupHelper.parseFormat(tournament.getTeamMatchFormat());
@@ -848,10 +911,11 @@ public class ClubTournamentService {
         }
 
         Tournament tournament = participant.getTournament();
-        boolean locked = tournament.getStatus() != null
+        boolean locked = (tournament.getStatus() != null
                 && tournament.getStatus() != TournamentStatus.UPCOMING
                 && tournament.getStatus() != TournamentStatus.REGISTRATION_OPEN
-                && tournament.getStatus() != TournamentStatus.REGISTRATION_CLOSED;
+                && tournament.getStatus() != TournamentStatus.REGISTRATION_CLOSED)
+                || isClubBracketGenerated(tournament); // đã tạo bảng đấu → FE hiển thị khoá (L2)
 
         return ClubLineupResponse.builder()
                 .participantId(participant.getId())
@@ -936,17 +1000,34 @@ public class ClubTournamentService {
 
         List<ClubTournamentParticipant> participantsList = new ArrayList<>(approved);
         int bracketSize = nextPowerOfTwo(participantsList.size());
+        // Mô hình 3 trạng thái cho mỗi slot:
+        //  - club != null            : CLB cụ thể
+        //  - club == null, empty=true: ô RỖNG THẬT (do padding) → tạo bye cho đối thủ
+        //  - club == null, empty=false: CHƯA XÁC ĐỊNH (chờ winner trận thật) → KHÔNG phải bye
         List<ClubTournamentParticipant> current = new ArrayList<>(participantsList);
-        while (current.size() < bracketSize) current.add(null);
+        List<Boolean> currentEmpty = new ArrayList<>();
+        for (int i = 0; i < current.size(); i++) currentEmpty.add(false);
+        while (current.size() < bracketSize) {
+            current.add(null);
+            currentEmpty.add(true);
+        }
         int totalRounds = (int) (Math.log(bracketSize) / Math.log(2));
 
         for (int round = 1; round <= totalRounds; round++) {
             int tieIndex = 1;
             List<ClubTournamentParticipant> nextRound = new ArrayList<>();
+            List<Boolean> nextEmpty = new ArrayList<>();
             for (int i = 0; i < current.size(); i += 2) {
                 ClubTournamentParticipant club1 = current.get(i);
                 ClubTournamentParticipant club2 = current.get(i + 1);
+                boolean e1 = currentEmpty.get(i);
+                boolean e2 = currentEmpty.get(i + 1);
                 String tieId = java.util.UUID.randomUUID().toString();
+
+                // Bye: 1 CLB cụ thể gặp ô RỖNG THẬT → tự động thắng, không có rubber để đánh (L1).
+                // Áp dụng ở mọi vòng để bye nhiều tầng (vd 5 CLB) cũng được thăng liên tiếp.
+                boolean isBye = (club1 != null && e2) || (club2 != null && e1);
+                ClubTournamentParticipant byeWinner = isBye ? (club1 != null ? club1 : club2) : null;
 
                 for (ClubLineupHelper.PositionSpec spec : positionSpecs) {
                     TournamentMatch m = TournamentMatch.builder()
@@ -964,7 +1045,9 @@ public class ClubTournamentService {
                             .participant2Name(club2 != null
                                     ? buildRubberDisplayName(club2, spec, lineupByClub.get(club2.getId()))
                                     : null)
-                            .status(MatchStatus.NOT_STARTED)
+                            // Rubber của tie bye được đánh dấu SKIPPED + winner = CLB được bye
+                            .status(isBye ? MatchStatus.SKIPPED : MatchStatus.NOT_STARTED)
+                            .winnerId(byeWinner != null ? byeWinner.getId() : null)
                             .build();
                     // Mỗi rubber chỉ persist khi spec là "leader slot" (tránh save 2 lần cho doubles P1/P2)
                     // Doubles có 2 PositionSpec (P1, P2) nhưng chỉ cần 1 TournamentMatch row /rubber
@@ -973,9 +1056,24 @@ public class ClubTournamentService {
                     }
                 }
                 tieIndex++;
-                nextRound.add(null);
+                // Trạng thái slot vòng sau (khớp slotting của advanceClubTie: winner của tie
+                // matchIndex m nằm ở index m-1 của vòng kế tiếp).
+                if (isBye) {
+                    // CLB được bye đẩy thẳng sang vòng sau
+                    nextRound.add(byeWinner);
+                    nextEmpty.add(false);
+                } else if (e1 && e2) {
+                    // Cả hai đều rỗng thật → vòng sau vẫn rỗng thật
+                    nextRound.add(null);
+                    nextEmpty.add(true);
+                } else {
+                    // Trận thật → winner chưa xác định, sẽ được advanceClubTie điền lúc chạy
+                    nextRound.add(null);
+                    nextEmpty.add(false);
+                }
             }
             current = nextRound;
+            currentEmpty = nextEmpty;
         }
 
         return buildClubBracketResponse(category, tournament, totalRounds);
@@ -1177,18 +1275,29 @@ public class ClubTournamentService {
                 if (m.getStatus() == MatchStatus.NOT_STARTED || m.getStatus() == null) notStartedCount++;
             }
             String winnerClubId = null;
-            if (club1Wins > club2Wins) winnerClubId = first.getParticipant1Id();
-            else if (club2Wins > club1Wins) winnerClubId = first.getParticipant2Id();
-            else if (club1Wins == club2Wins && finishedCount == rubbers.size()
-                    && club1Wins > 0 && rubbers.size() > 0) {
-                // Tie-breaker theo set won
-                if (club1Sets > club2Sets) winnerClubId = first.getParticipant1Id();
-                else if (club2Sets > club1Sets) winnerClubId = first.getParticipant2Id();
-            }
             String tieStatus;
-            if (notStartedCount == rubbers.size()) tieStatus = "NOT_STARTED";
-            else if (winnerClubId != null) tieStatus = "FINISHED";
-            else tieStatus = "IN_PROGRESS";
+            // Bye thật: đúng 1 CLB có mặt VÀ mọi rubber đã SKIPPED (đánh dấu lúc tạo bracket).
+            // Phân biệt với tie "chờ đối thủ" (1 slot đã có CLB, slot kia chưa advance) - rubber vẫn NOT_STARTED.
+            boolean isBye = ((first.getParticipant1Id() == null) ^ (first.getParticipant2Id() == null))
+                    && rubbers.stream().allMatch(m -> m.getStatus() == MatchStatus.SKIPPED);
+            if (isBye) {
+                // Tie bye: CLB duy nhất có mặt thắng luôn, hiển thị đã kết thúc (L1)
+                winnerClubId = first.getParticipant1Id() != null
+                        ? first.getParticipant1Id() : first.getParticipant2Id();
+                tieStatus = "FINISHED";
+            } else {
+                if (club1Wins > club2Wins) winnerClubId = first.getParticipant1Id();
+                else if (club2Wins > club1Wins) winnerClubId = first.getParticipant2Id();
+                else if (club1Wins == club2Wins && finishedCount == rubbers.size()
+                        && club1Wins > 0 && rubbers.size() > 0) {
+                    // Tie-breaker theo set won
+                    if (club1Sets > club2Sets) winnerClubId = first.getParticipant1Id();
+                    else if (club2Sets > club1Sets) winnerClubId = first.getParticipant2Id();
+                }
+                if (notStartedCount == rubbers.size()) tieStatus = "NOT_STARTED";
+                else if (winnerClubId != null) tieStatus = "FINISHED";
+                else tieStatus = "IN_PROGRESS";
+            }
 
             ClubBracketTieResponse tieResp = ClubBracketTieResponse.builder()
                     .tieId(e.getKey())
