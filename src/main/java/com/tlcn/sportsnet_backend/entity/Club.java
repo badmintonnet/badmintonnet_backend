@@ -37,6 +37,10 @@ public class Club {
 
     String location;
 
+    @Lob
+    @Column(columnDefinition = "LONGTEXT")
+    String rules;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "facility_id")
     Facility facility;
@@ -80,6 +84,10 @@ public class Club {
 
     @OneToMany(mappedBy = "club")
     Set<Post> posts = new HashSet<>();
+
+    @OneToMany(mappedBy = "club", cascade = CascadeType.ALL, orphanRemoval = true)
+    @Builder.Default
+    Set<ClubMedia> mediaList = new HashSet<>();
 
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss a", timezone = "GMT+7")
     Instant createdAt;

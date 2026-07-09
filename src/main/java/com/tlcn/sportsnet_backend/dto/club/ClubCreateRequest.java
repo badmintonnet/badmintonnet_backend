@@ -4,6 +4,7 @@ import com.tlcn.sportsnet_backend.enums.ClubVisibilityEnum;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
 
+import java.util.List;
 import java.util.Set;
 
 @Builder
@@ -14,6 +15,7 @@ import java.util.Set;
 public class ClubCreateRequest {
     String name;
     String description;
+    String rules;
     String logoUrl;
     String location;
     String facilityId;
@@ -22,4 +24,8 @@ public class ClubCreateRequest {
     double maxLevel;
     ClubVisibilityEnum visibility;
     Set<String> tags;
+    // Tên các file media (ảnh/video) đã upload sẵn muốn giữ lại (chỉ dùng khi update)
+    List<String> keepFileNames;
+    // Tên các file media (ảnh/video) mới upload cần thêm vào CLB
+    List<String> newFileNames;
 }
