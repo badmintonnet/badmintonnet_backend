@@ -124,6 +124,26 @@ public class ClubController {
                 .body(ApiResponse.success(Map.of("fileName", uploadedFile)));
     }
 
+    @PostMapping("/media/upload")
+    public ResponseEntity<?> uploadMedia(@RequestParam("files") List<MultipartFile> files) {
+        if (files == null || files.isEmpty()) {
+            return ResponseEntity.badRequest().body("No files uploaded");
+        }
+
+        List<String> uploadedFiles = files.stream()
+                .filter(f -> !f.isEmpty())
+                .map(f -> fileStorageService.storeFile(f, "/club/media"))
+                .toList();
+
+        if (uploadedFiles.size() == 1) {
+            return ResponseEntity.ok()
+                    .body(ApiResponse.success(Map.of("fileName", uploadedFiles.getFirst())));
+        } else {
+            return ResponseEntity.ok()
+                    .body(ApiResponse.success(Map.of("fileNames", uploadedFiles)));
+        }
+    }
+
     @PostMapping("/{clubId}/join")
     public ResponseEntity<?> joinClub(@PathVariable String clubId,  @RequestBody JoinClubRequest request) {
         return ResponseEntity.ok(clubMemberService.joinClub(clubId, request.getNotification()));

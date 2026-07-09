@@ -7,6 +7,7 @@ import lombok.*;
 import lombok.experimental.FieldDefaults;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 
 @Builder
@@ -19,6 +20,7 @@ public class ClubResponse {
     String slug;
     String name;
     String description;
+    String rules;
     String logoUrl;
     String location;
     FacilityResponse facility;
@@ -36,4 +38,5 @@ public class ClubResponse {
     String invitationId;
     String invitationMessage;
     Integer totalEvent;
+    List<ClubMediaResponse> media;
 }

@@ -2,6 +2,7 @@ package com.tlcn.sportsnet_backend.service;
 
 import com.tlcn.sportsnet_backend.dto.club.ClubAdminResponse;
 import com.tlcn.sportsnet_backend.dto.club.ClubCreateRequest;
+import com.tlcn.sportsnet_backend.dto.club.ClubMediaResponse;
 import com.tlcn.sportsnet_backend.dto.club.ClubResponse;
 import com.tlcn.sportsnet_backend.dto.club.MyClubResponse;
 import com.tlcn.sportsnet_backend.dto.clubWarning.ClubWarningResponse;
@@ -50,6 +51,7 @@ public class ClubService {
     private final ClubInvitationRepository clubInvitationRepository;
     private final ClubWarningRepository clubWarningRepository;
     private final AdminNotificationService adminNotificationService;
+    private final ClubMediaRepository clubMediaRepository;
 
     public ClubResponse createClub(ClubCreateRequest request) {
 
@@ -79,6 +81,7 @@ public class ClubService {
         Club club = Club.builder()
                 .name(request.getName())
                 .description(request.getDescription())
+                .rules(request.getRules())
                 .logoUrl(request.getLogoUrl())
                 .location(request.getLocation())
                 .facility(facility)
@@ -91,6 +94,17 @@ public class ClubService {
                 .build();
 
         club = clubRepository.save(club);
+
+        if (request.getNewFileNames() != null && !request.getNewFileNames().isEmpty()) {
+            for (String filename : request.getNewFileNames()) {
+                ClubMedia media = ClubMedia.builder()
+                        .filename(filename)
+                        .type(fileStorageService.detectMediaType(filename))
+                        .club(club)
+                        .build();
+                clubMediaRepository.save(media);
+            }
+        }
 
         adminNotificationService.notifyAllAdmins(
                 "CLB mới cần phê duyệt",
@@ -140,6 +154,7 @@ public class ClubService {
         // Cập nhật thông tin club
         club.setName(request.getName());
         club.setDescription(request.getDescription());
+        club.setRules(request.getRules());
         if(request.getLogoUrl() != null && !request.getLogoUrl().isBlank()) {
             club.setLogoUrl(request.getLogoUrl());
         }
@@ -152,6 +167,27 @@ public class ClubService {
         club.setTags(request.getTags() != null ? request.getTags() : new HashSet<>());
 
         club = clubRepository.save(club);
+
+        // Cập nhật media (ảnh/video) của CLB
+        List<ClubMedia> currentMedia = clubMediaRepository.findByClubId(club.getId());
+        if (request.getKeepFileNames() != null) {
+            for (ClubMedia media : currentMedia) {
+                if (!request.getKeepFileNames().contains(media.getFilename())) {
+                    fileStorageService.deleteFile(media.getFilename(), "/club/media");
+                    clubMediaRepository.delete(media);
+                }
+            }
+        }
+        if (request.getNewFileNames() != null && !request.getNewFileNames().isEmpty()) {
+            for (String filename : request.getNewFileNames()) {
+                ClubMedia media = ClubMedia.builder()
+                        .filename(filename)
+                        .type(fileStorageService.detectMediaType(filename))
+                        .club(club)
+                        .build();
+                clubMediaRepository.save(media);
+            }
+        }
 
         return toClubResponse(club, currentUser, false);
     }
@@ -307,11 +343,21 @@ public class ClubService {
             count = clubMemberRepository.countByClubIdAndStatus(club.getId(), ClubMemberStatusEnum.APPROVED);
 //        }
         long totalEvent = clubEventRepository.countByClubIdAndStatus(club.getId(), EventStatusEnum.FINISHED);
+
+        List<ClubMediaResponse> mediaResponses = clubMediaRepository.findByClubId(club.getId()).stream()
+                .map(media -> ClubMediaResponse.builder()
+                        .fileName(media.getFilename())
+                        .url(fileStorageService.getFileUrl(media.getFilename(), "/club/media"))
+                        .type(media.getType())
+                        .build())
+                .toList();
+
         return ClubResponse.builder()
                 .id(club.getId())
                 .slug(club.getSlug())
                 .name(club.getName())
                 .description(club.getDescription())
+                .rules(club.getRules())
                 .logoUrl(fileStorageService.getFileUrl(club.getLogoUrl(), "/club/logo"))
                 .location(club.getLocation())
                 .facility(club.getFacility() != null ? toFacilityResponse(club.getFacility()) : null)
@@ -329,6 +375,7 @@ public class ClubService {
                 .invitationId(invitationId)
                 .invitationMessage(invitationMessage)
                 .totalEvent((int) totalEvent)
+                .media(mediaResponses)
                 .build();
     }
 
