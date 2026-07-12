@@ -401,12 +401,20 @@ public class ClubService {
             }
         }
         long totalEvent = clubEventRepository.countByClubIdAndStatus(club.getId(), EventStatusEnum.FINISHED);
+        List<ClubMediaResponse> mediaResponses = clubMediaRepository.findByClubId(club.getId()).stream()
+                .map(media -> ClubMediaResponse.builder()
+                        .fileName(media.getFilename())
+                        .url(fileStorageService.getFileUrl(media.getFilename(), "/club/media"))
+                        .type(media.getType())
+                        .build())
+                .toList();
         assert member != null;
         return MyClubResponse.builder()
                 .id(club.getId())
                 .slug(club.getSlug())
                 .name(club.getName())
                 .description(club.getDescription())
+                .rules(club.getRules())
                 .logoUrl(fileStorageService.getFileUrl(club.getLogoUrl(), "/club/logo"))
                 .location(club.getLocation())
                 .facility(club.getFacility() != null ? toFacilityResponse(club.getFacility()) : null)
@@ -424,6 +432,7 @@ public class ClubService {
                 .isOwner(club.getOwner()==account)
                 .clubWarnings(clubWarningResponses)
                 .totalEvent((int) totalEvent)
+                .media(mediaResponses)
                 .build();
     }
     private MyClubResponse toMyClubResponseList(Club club, Account account,Map<String, Long> memberCountMap) {

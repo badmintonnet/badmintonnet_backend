@@ -22,6 +22,7 @@ public class MyClubResponse {
     String slug;
     String name;
     String description;
+    String rules;
     String logoUrl;
     String location;
     FacilityResponse facility;
@@ -39,4 +40,5 @@ public class MyClubResponse {
     Instant createdAt;
     List<ClubWarningResponse> clubWarnings;
     Integer totalEvent;
+    List<ClubMediaResponse> media;
 }
